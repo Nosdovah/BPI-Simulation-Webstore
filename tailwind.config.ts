@@ -9,21 +9,27 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        ink: "#0E0E0E",
+        ink: "#181818",
         charcoal: "#181818",
         smoke: "#4D4E4F",
-        bone: "#F6F4F0",
-        mist: "#EFEDE9",
+        muted: "#A0A0A0",
+        bone: "#F7F7F7",
+        mist: "#F2F2F2",
+        line: "#E9E9E9",
         brass: "#B08D57",
-        alert: "#B3261E",
+        alert: "#E43131",
+        success: "#3DAB25",
       },
       fontFamily: {
-        display: ["Cormorant Garamond", "Georgia", "ui-serif", "serif"],
-        sans: ["Inter", "Helvetica Neue", "Arial", "sans-serif"],
+        display: ["Kumbh Sans", "Helvetica Neue", "Arial", "sans-serif"],
+        sans: ["Kumbh Sans", "Helvetica Neue", "Arial", "sans-serif"],
         mono: ["ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
       },
       letterSpacing: {
-        widest2: "0.22em",
+        widest2: "0.1em",
+      },
+      boxShadow: {
+        header: "0 4px 15px rgba(0, 0, 0, 0.05)",
       },
     },
   },

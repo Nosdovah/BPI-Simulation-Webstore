@@ -12,7 +12,7 @@ export function BundleComposition({
         <p className="text-[10px] uppercase tracking-widest2 text-alert">
           Data komposisi tidak tersedia
         </p>
-        <p className="mt-2 text-xs text-smoke">
+        <p className="mt-2 text-[13px] leading-relaxed text-smoke">
           SKU ditandai sebagai paket tetapi komponennya belum lengkap. Sesuai aturan
           katalog, pembelian paket diblokir sampai komposisinya tersedia.
         </p>
@@ -27,30 +27,30 @@ export function BundleComposition({
   const bottleneck = Math.min(...capacities.map((c) => c.capacity));
 
   return (
-    <div className="border border-ink/15">
-      <div className="flex items-center justify-between border-b border-ink/10 bg-bone px-4 py-2">
+    <div className="rounded-[4px] border border-line">
+      <div className="flex items-center justify-between border-b border-line bg-bone px-4 py-2.5">
         <p className="text-[10px] uppercase tracking-widest2 text-ink">
           Komposisi paket
         </p>
         <p className="text-[10px] uppercase tracking-widest2 text-smoke">
-          Stok paket = komponen pembatas
+          Stok = komponen terkecil
         </p>
       </div>
       <table className="w-full text-xs">
         <thead>
-          <tr className="text-left text-[9px] uppercase tracking-widest2 text-smoke">
-            <th className="px-4 py-2 font-normal">Komponen</th>
-            <th className="px-2 py-2 font-normal">Qty</th>
-            <th className="px-2 py-2 text-right font-normal">Stok</th>
-            <th className="px-4 py-2 text-right font-normal">Kapasitas</th>
+          <tr className="text-left text-[10px] uppercase tracking-widest2 text-smoke">
+            <th className="px-4 py-2.5 font-normal">Komponen</th>
+            <th className="px-2 py-2.5 font-normal">Qty</th>
+            <th className="px-2 py-2.5 text-right font-normal">Stok</th>
+            <th className="px-4 py-2.5 text-right font-normal">Kapasitas</th>
           </tr>
         </thead>
         <tbody>
           {capacities.map((c) => {
             const isBottleneck = c.capacity === bottleneck;
             return (
-              <tr key={c.materialCode} className="border-t border-ink/5">
-                <td className="px-4 py-2">
+              <tr key={c.materialCode} className="border-t border-line">
+                <td className="px-4 py-2.5">
                   <span className="block text-ink">{c.name}</span>
                   <span className="font-mono text-[10px] text-smoke">
                     {c.materialCode}
@@ -60,20 +60,24 @@ export function BundleComposition({
                 <td className="px-2 py-2 text-right">{formatNumber(c.componentStock)}</td>
                 <td
                   className={`px-4 py-2 text-right ${
-                    isBottleneck ? "font-semibold text-alert" : "text-smoke"
+                    isBottleneck ? "font-semibold text-ink" : "text-smoke"
                   }`}
                 >
                   {formatNumber(c.capacity)}
-                  {isBottleneck ? " ←" : ""}
+                  {isBottleneck ? (
+                    <span className="ml-2 rounded-[4px] bg-bone px-1.5 py-0.5 text-[9px] font-normal uppercase tracking-widest2 text-smoke">
+                      pembatas
+                    </span>
+                  ) : null}
                 </td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      <p className="border-t border-ink/10 px-4 py-2 text-[10px] text-smoke">
-        Kapasitas dihitung <code className="font-mono">MIN(FLOOR(stok / qty))</code> dari
-        seluruh komponen, lalu ditampilkan sebagai stok paket.
+      <p className="border-t border-line px-4 py-3 text-[11px] leading-relaxed text-muted">
+        Kapasitas adalah jumlah paket yang bisa dirakit dari tiap komponen; angka terkecil
+        dipakai sebagai stok paket.
       </p>
     </div>
   );
