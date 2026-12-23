@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireAdminPage } from "@/lib/auth/page-guard";
 import { can, effectivePermissions, ROLE_DEFS } from "@/lib/auth/rbac";
 import { countUsers, storeBackend } from "@/lib/auth/store";
+import { controlSnapshot } from "@/lib/controls";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +60,7 @@ export default async function AdminHome({
 
   const canReadUsers = can(session.roles, "user:read");
   const counts = canReadUsers ? await countUsers() : null;
+  const kendali = controlSnapshot();
 
   return (
     <div className="space-y-8">
@@ -145,6 +147,43 @@ export default async function AdminHome({
             </p>
           </div>
         )}
+      </section>
+
+      <section>
+        <h2 className="font-display text-2xl">Enam Objek Kendali</h2>
+        <p className="mt-1 text-[12px] leading-relaxed text-smoke">
+          Nilai, target, frekuensi, pemilik, dan tindakan yang sama dengan{" "}
+          <code className="font-mono">GET /api/telemetry</code>.
+        </p>
+        <div className="mt-4 space-y-3">
+          {kendali.objects.map((obj) => (
+            <div key={obj.id} className="border border-ink/10 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-display text-lg">{obj.nama}</p>
+                <p className="font-mono text-xs">
+                  {obj.nilai} {obj.satuan} ·{" "}
+                  <span className={obj.status === "AMAN" ? "text-ink" : "text-alert"}>
+                    {obj.status}
+                  </span>
+                </p>
+              </div>
+              <div className="mt-2 grid gap-2 text-[11px] leading-relaxed text-smoke sm:grid-cols-2">
+                <p>
+                  <strong className="text-ink">Target:</strong> {obj.target}
+                </p>
+                <p>
+                  <strong className="text-ink">Frekuensi:</strong> {obj.frekuensi}
+                </p>
+                <p>
+                  <strong className="text-ink">Pemilik:</strong> {obj.pemilik}
+                </p>
+                <p>
+                  <strong className="text-ink">Tindakan:</strong> {obj.tindakan}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
       </section>
 
       <section className="border border-ink/10 bg-bone p-4">

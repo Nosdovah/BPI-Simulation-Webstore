@@ -34,9 +34,8 @@ export async function GET(request: Request) {
     page,
     perPage,
     sort: (url.searchParams.get("sort") as "featured" | "price-asc" | "price-desc" | "stock-desc") ?? "featured",
-    // `?stock=to-be` menampilkan kapasitas turunan BOM (TO-BE) tanpa mengubah
-    // tampilan default AS-IS — ini yang dipakai demo before→after DMAIC.
-    stockMode: url.searchParams.get("stock") === "to-be" ? "to-be" : url.searchParams.get("stock") === "as-is" ? "as-is" : undefined,
+    // Angka jual bundle selalu TO-BE; parameter as-is tidak lagi ditawarkan.
+    stockMode: url.searchParams.get("stock") === "to-be" ? "to-be" : undefined,
   });
 
   const freshness = await stockFreshness(0);

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { addSold, pushTelemetry } from "@/lib/state";
 import { findProductsBySkus, findProduct } from "@/lib/catalog";
 import { checkStock } from "@/lib/core";
+import { liveStockSync, stockOverlayEnabled } from "@/lib/erp/live-stock";
 import { currentSession } from "@/lib/auth/guard";
 import { consumeCart, readCart } from "@/lib/cart-server";
 import {
@@ -114,6 +115,26 @@ export async function POST(request: Request) {
     );
   }
 
+  /* Kesiapan katalog live dipisahkan dari validasi stok. Jika overlay ERP
+   * belum pernah selesai dimuat, `checkStock` akan melihat katalog kosong dan
+   * keliru melaporkan SKU valid sebagai "tidak ditemukan" (409 STOCK_CHANGED).
+   * Kondisi ini adalah gangguan ketersediaan sementara, bukan perubahan stok,
+   * sehingga checkout mengembalikan 503 + Retry-After dan memicu refresh di
+   * latar. Setelah overlay siap, validasi stok/ERP kembali memakai jalur 409. */
+  const liveState = liveStockSync();
+  if (stockOverlayEnabled() && (!liveState.index || liveState.index.size === 0)) {
+    const retryAfterSeconds = 2;
+    pushTelemetry({ event: "catalog_not_ready", stage: "checkout" });
+    return NextResponse.json(
+      {
+        error: "CATALOG_NOT_READY",
+        message: "Katalog stok live belum selesai dimuat. Coba lagi sebentar lagi.",
+        retry_after_seconds: retryAfterSeconds,
+      },
+      { status: 503, headers: { "Retry-After": String(retryAfterSeconds) } },
+    );
+  }
+
   // Validasi ulang stok di core — bukan di UI
   const check = checkStock(rawItems);
   if (!check.ok) {
@@ -199,12 +220,21 @@ export async function POST(request: Request) {
     });
 
     if (!result.ok && erp.strict) {
+      const stockConflict = result.stockConflict === true;
       return NextResponse.json(
         {
-          error: "ERP_REJECTED",
-          message:
-            "Pesanan tidak bisa dicatat di ERP, jadi checkout dibatalkan. " +
-            "Tidak ada nomor pesanan yang dibuat.",
+          error: stockConflict ? "STOCK_CONFLICT" : "ERP_REJECTED",
+          message: stockConflict
+            ? "Stok tidak cukup untuk memproses pesanan, jadi checkout dibatalkan. " +
+              "Tidak ada nomor pesanan yang dibuat."
+            : "Pesanan tidak bisa dicatat di ERP, jadi checkout dibatalkan. " +
+              "Tidak ada nomor pesanan yang dibuat.",
+          ...(stockConflict && result.stockError
+            ? {
+                code: result.stockError.code,
+                stock_error: result.stockError,
+              }
+            : {}),
           contract: result.contract ?? null,
           erp: {
             base_url: erp.baseUrl,
@@ -212,7 +242,7 @@ export async function POST(request: Request) {
             http_status: result.httpStatus ?? null,
           },
         },
-        { status: 502 },
+        { status: stockConflict ? 409 : 502 },
       );
     }
   }

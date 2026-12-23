@@ -11,10 +11,10 @@ export default function AdminStokPage() {
       title="Stok & Gudang"
       permission="stock:update"
       roleNote="Admin Katalog dan Admin Order hanya bisa membaca stok, tidak mengubahnya."
-      description="Stok per gudang dan kuota bundling dikelola di sini. Pemisahan ini yang mencegah orang yang mengubah harga ikut mengubah angka ketersediaan."
+      description="Stok per gudang dan ketersediaan bundling. Angka jual bundle dihitung otomatis dari stok komponen BOM; kuota manual dinonaktifkan."
       items={[
         "Memutakhirkan stok per gudang dan per SKU",
-        "Menetapkan kuota bundling manual",
+        "Kuota bundling manual dinonaktifkan — stok bundle = MIN(stok komponen / multiplier)",
         "Memicu sinkronisasi stok ke ERP/WMS",
         "Melihat pesanan (baca saja — transisi status ada di menu Pesanan)",
       ]}

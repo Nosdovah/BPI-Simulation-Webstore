@@ -30,8 +30,18 @@ export type WebhookEvent = {
   event: string;
   event_id?: string;
   occurred_at?: number;
+  timestamp?: string | number;
+  delivery_timestamp?: string;
   source?: string;
   data?: Record<string, unknown>;
+  // Format kanonik ERP BRP OSR v0.2 §6.1 (order.status_updated).
+  order_ref?: string;
+  wms_order_id?: number;
+  channel?: string;
+  previous_status?: string;
+  current_status?: string;
+  courier?: Record<string, unknown>;
+  updated_by?: string;
 };
 
 export type StoredEvent = WebhookEvent & {
@@ -42,11 +52,14 @@ export type StoredEvent = WebhookEvent & {
   apply_note: string | null;
   remote_ip: string | null;
   signature_verified?: boolean;
+  receiver?: string;
 };
 
 type WebhookState = {
   events: StoredEvent[];
   seen: Map<string, number>;
+  lastEventAt: Map<string, number>;
+  latencies: number[];
   counters: {
     received: number;
     accepted: number;
@@ -57,16 +70,22 @@ type WebhookState = {
   startedAt: number;
 };
 
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 5000;
 const DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
+const DELIVERY_MAX_AGE_MS = 6 * 60 * 1000;
 
-const globalRef = globalThis as unknown as { __osrWebhooks?: WebhookState };
+const globalRef = globalThis as unknown as {
+  __osrWebhookStates?: Record<string, WebhookState>;
+};
 
-function state(): WebhookState {
-  if (!globalRef.__osrWebhooks) {
-    globalRef.__osrWebhooks = {
+function state(receiver = "wms"): WebhookState {
+  if (!globalRef.__osrWebhookStates) globalRef.__osrWebhookStates = {};
+  if (!globalRef.__osrWebhookStates[receiver]) {
+    const s: WebhookState = {
       events: [],
       seen: new Map(),
+      lastEventAt: new Map(),
+      latencies: [],
       counters: {
         received: 0,
         accepted: 0,
@@ -76,9 +95,10 @@ function state(): WebhookState {
       },
       startedAt: Date.now(),
     };
-    rehydrate(globalRef.__osrWebhooks);
+    rehydrate(s, receiver);
+    globalRef.__osrWebhookStates[receiver] = s;
   }
-  return globalRef.__osrWebhooks;
+  return globalRef.__osrWebhookStates[receiver];
 }
 
 /**
@@ -87,7 +107,7 @@ function state(): WebhookState {
  * Tanpa ini, `seen` kosong setiap proses baru → retry event yang dikirim
  * sebelum restart akan diterapkan dua kali (stok/status ter-dobel).
  */
-function rehydrate(s: WebhookState) {
+function rehydrate(s: WebhookState, receiver: string) {
   try {
     const file = path.join(process.cwd(), ".data", "webhook-events.jsonl");
     if (!existsSync(file)) return;
@@ -99,9 +119,18 @@ function rehydrate(s: WebhookState) {
       } catch {
         continue;
       }
+      const entryReceiver = entry.receiver ?? "wms";
+      if (entryReceiver !== receiver) continue;
       const at = typeof entry.received_at === "number" ? entry.received_at : Date.now();
       for (const k of entry.dedupe_keys ?? [entry.dedupe_key]) {
         if (typeof k === "string" && k) s.seen.set(k, at);
+      }
+      if (entry.event === "order.status_updated" && entry.order_ref) {
+        const ts = parseEventTs(entry.timestamp);
+        if (ts !== null) {
+          const prev = s.lastEventAt.get(entry.order_ref) ?? 0;
+          s.lastEventAt.set(entry.order_ref, Math.max(prev, ts));
+        }
       }
       s.events.unshift(entry);
     }
@@ -109,6 +138,15 @@ function rehydrate(s: WebhookState) {
   } catch {
     // Best-effort: kalau file tak terbaca, receiver tetap jalan.
   }
+}
+
+function parseEventTs(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const t = Date.parse(value);
+    if (Number.isFinite(t)) return t;
+  }
+  return null;
 }
 
 /* ---------------------------------------------------------------- auth --- */
@@ -126,11 +164,33 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 export type AuthResult =
-  | { ok: true; via: "bearer" | "header" | "query" | "unsigned" }
+  | { ok: true; via: "bearer" | "header" | "query" | "hmac" | "unsigned" }
   | { ok: false; reason: string; status: number };
 
-export function authenticate(req: Request): AuthResult {
+/**
+ * Autentikasi receiver /api/webhooks/wms.
+ *
+ * Dua jalur yang diterima:
+ *   1. HMAC-SHA256 atas raw body — X-Perpack-Signature (OSR v0.2 §6.1) atau
+ *      X-OSR-Signature (format lama).
+ *   2. Token lama — Authorization: Bearer / X-OSR-Webhook-Token / ?token=.
+ *
+ * Jalur token dipertahankan agar receiver lama tidak putus. Bila header
+ * signature dikirim, signature diverifikasi terhadap raw body; token tidak
+ * diperlukan pada jalur ini.
+ */
+export function authenticate(req: Request, rawBody?: string): AuthResult {
   const token = expectedToken();
+  const signatureHeader =
+    req.headers.get("x-perpack-signature") ?? req.headers.get("x-osr-signature");
+  const hmacSecret = process.env.OSR_WEBHOOK_HMAC_SECRET?.trim();
+  if (rawBody !== undefined && signatureHeader && hmacSecret) {
+    return verifySignature(rawBody, signatureHeader);
+  }
+  const hmacMode = (process.env.OSR_WEBHOOK_HMAC_MODE ?? "enforce").trim().toLowerCase();
+  if (rawBody !== undefined && hmacSecret && !signatureHeader && hmacMode !== "warn") {
+    return verifySignature(rawBody, null);
+  }
   if (!token) {
     return {
       ok: false,
@@ -191,10 +251,14 @@ export function verifySignature(rawBody: string, signature: string | null): Auth
     };
   }
 
-  const provided = signature.startsWith("sha256=") ? signature.slice(7) : signature;
+  // Header wajib memakai skema `sha256=<hex>`; hex tanpa prefix ditolak.
+  if (!signature.startsWith("sha256=")) {
+    return { ok: false, reason: "Signature harus berformat sha256=<hex>.", status: 401 };
+  }
+  const provided = signature.slice(7);
   const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
   return safeEqual(provided.trim(), expected)
-    ? { ok: true, via: "bearer" }
+    ? { ok: true, via: "hmac" }
     : { ok: false, reason: "Signature HMAC tidak cocok.", status: 401 };
 }
 
@@ -251,8 +315,40 @@ const ORDER_STATUSES: OrderStatus[] = [
 // Format lama M### tetap diterima supaya kontrak webhook lama tidak putus.
 const MATERIAL_RE = /^(M\d{3,}|[A-Za-z0-9][A-Za-z0-9._-]{2,})$/;
 
+/**
+ * Adaptor format order.status_updated (ERP BRP OSR v0.2 §6.1).
+ *
+ * Field kanonik berada di root payload (order_ref, current_status, courier,
+ * updated_by), sedangkan receiver lama membaca body.data. Adaptor ini memetakan
+ * keduanya ke bentuk internal yang sama tanpa mengubah payload asli yang
+ * disimpan untuk audit.
+ */
+function adaptOrderStatusUpdated(body: WebhookEvent): Record<string, unknown> | null {
+  if (body.event !== "order.status_updated") return null;
+  const courier =
+    body.courier && typeof body.courier === "object" ? body.courier : undefined;
+  const tracking = courier
+    ? (courier.tracking_number ??
+      courier.tracking_no ??
+      courier.awb ??
+      courier.airway_bill ??
+      null)
+    : null;
+  return {
+    ...(body.data ?? {}),
+    ref: body.order_ref ?? body.data?.ref ?? body.data?.order_ref,
+    status: body.current_status ?? body.data?.status,
+    previous_status: body.previous_status ?? body.data?.previous_status,
+    wms_order_id: body.wms_order_id ?? body.data?.wms_order_id,
+    channel: body.channel ?? body.data?.channel,
+    updated_by: body.updated_by ?? body.data?.updated_by,
+    tracking_no: tracking ?? body.data?.tracking_no,
+    courier: courier ?? body.data?.courier,
+  };
+}
+
 function applyEvent(body: WebhookEvent): { applied: boolean; note: string | null } {
-  const data = body.data ?? {};
+  const data = adaptOrderStatusUpdated(body) ?? body.data ?? {};
 
   if (body.event === "stock.updated" || body.event === "inventory.updated") {
     // Overlay stok: kalau checkout SUDAH mengirim `stock.updated` ke ERP
@@ -289,7 +385,11 @@ function applyEvent(body: WebhookEvent): { applied: boolean; note: string | null
     };
   }
 
-  if (body.event === "order.status_changed" || body.event === "order.updated") {
+  if (
+    body.event === "order.status_changed" ||
+    body.event === "order.status_updated" ||
+    body.event === "order.updated"
+  ) {
     const ref = String(data.ref ?? data.order_ref ?? data.orderRef ?? "").trim();
     if (!ref) {
       return { applied: false, note: "ref order kosong (payload ERP cacat)." };
@@ -317,7 +417,10 @@ function applyEvent(body: WebhookEvent): { applied: boolean; note: string | null
       status: mapped,
       rawStatus,
       trackingNo: typeof tracking === "string" && tracking.trim() ? tracking.trim() : null,
-      actorLast: data.actor === "STAFF" ? "STAFF" : "SYSTEM",
+      actorLast:
+        String(data.updated_by ?? data.actor ?? "").toUpperCase() === "STAFF"
+          ? "STAFF"
+          : "SYSTEM",
       source: "webhook",
       erpId: typeof data.wms_order_id === "number" ? data.wms_order_id : null,
     });
@@ -363,8 +466,10 @@ export function ingest(
   idempotencyKey: string | null,
   remoteIp: string | null,
   signatureVerified = true,
+  receiver = "wms",
 ): IngestResult {
-  const s = state();
+  const s = state(receiver);
+  const started = performance.now();
   s.counters.received += 1;
 
   let parsed: unknown;
@@ -380,19 +485,46 @@ export function ingest(
   }
 
   const body = parsed as WebhookEvent;
-  if (!body || typeof body !== "object" || typeof body.event !== "string" || !body.event.trim()) {
+  const reject = (status: number, error: string, message: string): IngestResult => {
     s.counters.rejected += 1;
-    return {
-      ok: false,
-      status: 422,
-      body: {
-        ok: false,
-        error: "MISSING_EVENT",
-        message: 'Field "event" wajib ada dan berupa string.',
-      },
-    };
+    return { ok: false, status, body: { ok: false, error, message } };
+  };
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length === 0) {
+    return reject(422, "NO_STATUS_ATTR", 'Payload tidak memuat atribut status ("current_status").');
+  }
+  if (typeof body.event !== "string" || !body.event.trim()) {
+    return reject(
+      422,
+      body.current_status === undefined ? "NO_STATUS_ATTR" : "MISSING_EVENT",
+      'Field "event" wajib ada dan berupa string.',
+    );
   }
   body.event = body.event.trim();
+
+  const isCanonical = body.event === "order.status_updated";
+  let canonicalStatus: OrderStatus | null = null;
+  if (isCanonical) {
+    const rawStatus = String(body.current_status ?? "").trim();
+    if (!rawStatus) {
+      return reject(422, "NO_STATUS_ATTR", 'Field "current_status" wajib ada.');
+    }
+    // Kontrak v0.2 memakai enum ERP lowercase yang ketat (10 nilai).
+    const candidate = rawStatus.toUpperCase() as OrderStatus;
+    if (!ORDER_STATUSES.includes(candidate)) {
+      return reject(422, "UNKNOWN_ENUM", `Status "${rawStatus}" bukan enum ERP yang dikenal.`);
+    }
+    canonicalStatus = candidate;
+    if (body.delivery_timestamp !== undefined) {
+      const deliveredAt = parseEventTs(body.delivery_timestamp);
+      if (deliveredAt !== null && Date.now() - deliveredAt > DELIVERY_MAX_AGE_MS) {
+        return reject(
+          409,
+          "STALE_DELIVERY",
+          "delivery_timestamp melewati batas 6 menit; event dianggap kedaluwarsa.",
+        );
+      }
+    }
+  }
 
   const keys = dedupeKeys(body, idempotencyKey);
   const key = keys[0];
@@ -413,6 +545,43 @@ export function ingest(
     };
   }
 
+  let eventTs: number | null = null;
+  if (isCanonical && canonicalStatus) {
+    const ref = String(body.order_ref ?? "").trim();
+    const order = ref ? recallOrder(ref) : null;
+    if (order && ref) {
+      const current = String(order.erp?.status ?? order.status ?? "").toUpperCase() as OrderStatus;
+      const terminal = ["COMPLETED", "CANCELLED", "RETURNED"];
+      const forward: OrderStatus[] = ORDER_STATUSES.filter(
+        (x) => x !== "CANCELLED" && x !== "RETURNED",
+      );
+      if (
+        current &&
+        ((terminal.includes(current) && canonicalStatus !== current) ||
+          (!terminal.includes(current) &&
+            forward.includes(canonicalStatus) &&
+            forward.indexOf(canonicalStatus) < forward.indexOf(current)))
+      ) {
+        return reject(
+          409,
+          "status_regression",
+          `Status ${canonicalStatus} tidak boleh mundur dari ${current}.`,
+        );
+      }
+    }
+    eventTs = parseEventTs(body.timestamp);
+    if (ref && eventTs !== null) {
+      const last = s.lastEventAt.get(ref);
+      if (last !== undefined && eventTs < last) {
+        return reject(
+          409,
+          "out_of_order",
+          "timestamp event lebih lama dari event terakhir untuk order ini.",
+        );
+      }
+    }
+  }
+
   const result = applyEvent(body);
   if (result.applied) s.counters.applied += 1;
 
@@ -425,12 +594,19 @@ export function ingest(
     apply_note: result.note,
     remote_ip: remoteIp,
     signature_verified: signatureVerified,
+    receiver,
   };
+  if (isCanonical && body.order_ref && eventTs !== null) {
+    const prev = s.lastEventAt.get(body.order_ref) ?? 0;
+    s.lastEventAt.set(body.order_ref, Math.max(prev, eventTs));
+  }
 
   for (const k of keys) s.seen.set(k, Date.now());
   s.events.unshift(entry);
   if (s.events.length > MAX_EVENTS) s.events.length = MAX_EVENTS;
   s.counters.accepted += 1;
+  s.latencies.push(Math.max(0, performance.now() - started));
+  if (s.latencies.length > 2000) s.latencies.splice(0, s.latencies.length - 2000);
   persist(entry);
 
   return {
@@ -450,14 +626,30 @@ export function ingest(
 
 /* -------------------------------------------------------------- read --- */
 
-export function readEvents(limit = 50) {
-  const s = state();
+export function latencySummary(receiver = "wms") {
+  const s = state(receiver);
+  const values = s.latencies.slice().sort((a, b) => a - b);
+  const count = values.length;
+  if (!count) return { count: 0, avg_ms: 0, p95_ms: 0, max_ms: 0 };
+  const avg = values.reduce((a, b) => a + b, 0) / count;
+  const p95 = values[Math.min(count - 1, Math.ceil(0.95 * count) - 1)];
+  return {
+    count,
+    avg_ms: Math.round(avg * 100) / 100,
+    p95_ms: Math.round(p95 * 100) / 100,
+    max_ms: Math.round(values[count - 1] * 100) / 100,
+  };
+}
+
+export function readEvents(limit = 50, receiver = "wms") {
+  const s = state(receiver);
   return {
     ok: true,
-    receiver: "osr-core",
-    path: "/api/webhooks/wms",
+    receiver,
+    path: receiver === "erp" ? "/api/webhooks/erp/events" : "/api/webhooks/wms",
     uptime_ms: Date.now() - s.startedAt,
     counters: s.counters,
+    latency: latencySummary(receiver),
     stored: s.events.length,
     events: s.events.slice(0, Math.max(1, Math.min(limit, MAX_EVENTS))),
   };

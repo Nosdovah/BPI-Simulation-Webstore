@@ -37,3 +37,8 @@ export declare function fetchAll<T = Record<string, unknown>>(
 export declare function checkIntegrity(data: ErpSnapshot["data"]): ErpIntegrity;
 
 export declare function pullSnapshot(env?: NodeJS.ProcessEnv): Promise<ErpSnapshot>;
+
+export declare function normalizeBundleStock(data: unknown): {
+  summary: Record<string, number> | null;
+  bundles: Array<Record<string, unknown>>;
+};

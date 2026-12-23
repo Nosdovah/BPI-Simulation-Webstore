@@ -6,7 +6,7 @@ import { StockBadge } from "./StockBadge";
 
 export function ProductCard({ product }: { product: ProductCardType }) {
   return (
-    <Link href={`/product/${product.sku}`} className="group block">
+    <Link href={`/product/${encodeURIComponent(product.sku)}`} className="group block">
       <div className="relative overflow-hidden rounded-[4px]">
         <ProductImage
           imageKey={product.imageKey}

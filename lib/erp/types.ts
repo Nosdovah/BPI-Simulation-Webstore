@@ -275,6 +275,14 @@ export type PushOrderResult = {
    * stok turun 4).
    */
   stockDeducted?: Record<string, number> | null;
+  /** true hanya bila ERP menolak karena stok tidak cukup (bukan 502/409 lain). */
+  stockConflict?: boolean;
+  stockError?: {
+    code: string;
+    message: string;
+    insufficient: unknown[];
+    erp_code: number;
+  } | null;
   raw?: unknown;
 };
 

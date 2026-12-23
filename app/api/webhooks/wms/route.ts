@@ -64,15 +64,14 @@ export async function GET(request: Request) {
  * POST /api/webhooks/wms — titik masuk event dari ERP.
  */
 export async function POST(request: Request) {
-  const auth = authenticate(request);
+  const rawBody = await request.text();
+  const auth = authenticate(request, rawBody);
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: "UNAUTHORIZED", message: auth.reason },
       { status: auth.status },
     );
   }
-
-  const rawBody = await request.text();
   if (!rawBody.trim()) {
     return NextResponse.json(
       { ok: false, error: "EMPTY_BODY", message: "Body webhook kosong." },
@@ -82,7 +81,11 @@ export async function POST(request: Request) {
 
   // Signature diverifikasi terhadap raw body (bukan hasil parse) supaya
   // byte-order tetap utuh seperti yang dikirim ERP.
-  const sig = verifySignature(rawBody, request.headers.get("x-osr-signature"));
+  const sig = verifySignature(
+    rawBody,
+    request.headers.get("x-perpack-signature") ??
+      request.headers.get("x-osr-signature"),
+  );
   if (!sig.ok) {
     return NextResponse.json(
       { ok: false, error: "BAD_SIGNATURE", message: sig.reason },

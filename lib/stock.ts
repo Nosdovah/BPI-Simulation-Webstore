@@ -14,26 +14,22 @@ export type ResolvedStock = {
 export type ComponentStockMap = Map<string, number>;
 
 /**
- * Mode tampilan stok bundling:
- *
- *   as-is (default) → angka `stock_available` dari ERP apa adanya. Ini yang
- *                     dilihat pelanggan di replika Perpack, termasuk kalau
- *                     angkanya lebih besar dari kapasitas komponen (phantom).
- *   to-be           → hitung MIN(⌊stok komponen / multiplier⌋), sama dengan
- *                     `/api/to-be/bundle-stock`. Dipakai saat simulasi
- *                     perbaikan BOM (TO-BE) di paper DMAIC.
+ * Mode tampilan stok bundling: TO-BE adalah satu-satunya mode angka jual.
+ * Kuota statis ERP (`stock_available` bundle) tidak pernah ditampilkan sebagai
+ * stok jual; angka bundle selalu MIN(⌊stok komponen / multiplier⌋).
  */
 export type StockMode = "as-is" | "to-be";
 
-export function stockMode(env = process.env): StockMode {
-  return String(env.OSR_STOCK_MODE ?? "as-is").toLowerCase() === "to-be" ? "to-be" : "as-is";
+export function stockMode(_env = process.env): StockMode {
+  return "to-be";
 }
 
 /**
  * Satu-satunya tempat logika tampilan stok hidup di sisi UI.
  *
  *  - SKU satuan  : stok `stock_available` dikurangi penjualan sesi
- *  - SKU rakitan : AS-IS = angka ERP; TO-BE = komponen pembatas (BOM MIN)
+ *  - SKU rakitan : selalu komponen pembatas (BOM MIN); kuota statis hanya
+ *                  diagnostik di ERP dan tidak pernah menjadi angka jual
  *
  * `soldLookup` bisa diganti pemanggil. Saat overlay stok live dari ERP aktif,
  * penjualan SUDAH dipotong oleh ERP (`stock_deducted`), jadi pemanggil mengirim
@@ -66,20 +62,7 @@ export function resolveStockDisplay(
     };
   }
 
-  if (mode === "as-is") {
-    const sold = soldLookup(p.sku);
-    return {
-      value: Math.max(0, p.stockOnHand - sold),
-      label:
-        p.phantom !== 0
-          ? `Stok ERP AS-IS (BOM ${p.stockToBe}, selisih ${p.phantom > 0 ? "+" : ""}${p.phantom})`
-          : `Stok ERP AS-IS · ${p.components.length} komponen`,
-      aware: true,
-      error: null,
-      computed: false,
-    };
-  }
-
+  void mode; // kuota statis tidak pernah menjadi angka jual bundle
   const perComponent = p.components.map((c) => {
     const stock = componentStocks.get(c.materialCode) ?? 0;
     return {

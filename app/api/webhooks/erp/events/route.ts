@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ingestErpEvent, readErpEvents } from "@/lib/erp/events-store";
+import { ingest, readEvents } from "@/lib/webhooks";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +59,10 @@ function verify(rawBody: string, header: string | null): SigResult {
     if (mode() === "warn") return { ok: true, via: "unsigned" };
     return { ok: false, via: "none", reason: "Signature tidak dikirim.", status: 401 };
   }
-  const provided = header.startsWith("sha256=") ? header.slice(7) : header;
+  if (!header.startsWith("sha256=")) {
+    return { ok: false, via: "none", reason: "Signature harus berformat sha256=<hex>.", status: 401 };
+  }
+  const provided = header.slice(7);
   const expected = createHmac("sha256", key).update(rawBody, "utf8").digest("hex");
   const a = Buffer.from(provided.trim(), "utf8");
   const b = Buffer.from(expected, "utf8");
@@ -73,16 +76,17 @@ function verify(rawBody: string, header: string | null): SigResult {
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const limit = Number(url.searchParams.get("limit") ?? "25") || 25;
-  const feed = await readErpEvents(limit);
+  const feed = readEvents(limit, "erp");
   return NextResponse.json({
     ok: true,
     receiver: "osr-webstore / erp-push",
     path: "/api/webhooks/erp/events",
-    backend: feed.backend,
+    backend: "local-webhooks",
     secret_set: secret() !== null,
     mode: mode(),
     signature_header: "X-Perpack-Signature",
-    returned: feed.returned,
+    counter: feed.counters,
+    returned: feed.events.length,
     events: feed.events,
   });
 }
@@ -105,9 +109,8 @@ export async function POST(request: Request) {
     );
   }
 
-  // Tolak event yang terlalu tua/terlalu jauh di masa depan hanya kalau
-  // timestamp dikirim — tanpa timestamp, verifikasi umur tidak mungkin dan
-  // event tetap diproses (dedupe event_id tetap berlaku).
+  // Batas skew hanya untuk header transport X-Perpack-Timestamp. Umur payload
+  // diuji terpisah pada delivery_timestamp (6 menit) di lib/webhooks.
   const headerTs = request.headers.get("x-perpack-timestamp");
   if (headerTs) {
     const t = Date.parse(headerTs);
@@ -124,69 +127,29 @@ export async function POST(request: Request) {
     }
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
+  const result = ingest(
+    rawBody,
+    request.headers.get("x-perpack-event-id"),
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+    sig.via === "hmac",
+    "erp",
+  );
+  const body = result.body as Record<string, unknown>;
+  if (!result.ok) {
     return NextResponse.json(
-      { ok: false, error: "INVALID_JSON", message: "Body bukan JSON valid." },
-      { status: 400 },
+      { ...body, signature_via: sig.via },
+      { status: result.status },
     );
   }
-
-  const body = parsed as {
-    event?: string;
-    event_id?: string;
-    timestamp?: string;
-    data?: Record<string, unknown>;
-  };
-
-  const event = typeof body.event === "string" ? body.event.trim() : "";
-  if (!event) {
-    return NextResponse.json(
-      { ok: false, error: "MISSING_EVENT", message: 'Field "event" wajib ada.' },
-      { status: 422 },
-    );
-  }
-
-  // Kunci dedupe: event_id dari ERP SELALU menang. Kalau ERP tidak mengirimnya,
-  // pakai hash isi body supaya retry byte-identik tidak menggandakan efek.
-  const eventId =
-    (typeof body.event_id === "string" && body.event_id.trim()) ||
-    (request.headers.get("x-perpack-event-id") ?? "").trim() ||
-    `sha256:${createHmac("sha256", "osr-dedupe").update(rawBody, "utf8").digest("hex").slice(0, 40)}`;
-
-  const data = body.data ?? {};
-  const ref =
-    (typeof data.reference_no === "string" && data.reference_no) ||
-    (typeof data.ref === "string" && data.ref) ||
-    (typeof data.order_ref === "string" && data.order_ref) ||
-    null;
-
-  const result = await ingestErpEvent({
-    eventId,
-    event,
-    ref,
-    payload: parsed,
-    signatureOk: sig.via === "hmac",
-    signatureVia: sig.via,
-  });
-
   return NextResponse.json(
     {
-      ok: true,
-      duplicate: result.duplicate,
-      applied: result.inserted,
-      event,
-      event_id: eventId,
-      ref,
+      ...body,
+      duplicate: body.duplicate === true,
+      applied: body.applied === true,
       status: result.status,
       signature_via: sig.via,
-      backend: result.backend,
-      message: result.duplicate
-        ? "Event sudah pernah diterima; tidak diterapkan ulang."
-        : "Event diterima dan dicatat.",
+      backend: "local-webhooks",
     },
-    { status: result.duplicate ? 200 : 202 },
+    { status: result.status },
   );
 }
