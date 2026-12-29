@@ -4,5 +4,19 @@
       "path": "/api/cron/reconcile",
       "schedule": "0 1 * * *"
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/to-be/:path*",
+      "destination": "https://web-production-e60b55.up.railway.app/api/to-be/:path*"
+    },
+    {
+      "source": "/api/push-health",
+      "destination": "https://web-production-e60b55.up.railway.app/api/push-health"
+    },
+    {
+      "source": "/api/push-outbox/replay",
+      "destination": "https://web-production-e60b55.up.railway.app/api/push-outbox/replay"
+    }
   ]
 }

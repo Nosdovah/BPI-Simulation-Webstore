@@ -191,6 +191,10 @@ export function controlSnapshot(opts: { defectRate?: number; manualMinutesPerOrd
     generated_at: new Date().toISOString(),
     objects,
     counts: { objects: objects.length, aman: objects.filter((o) => o.status === "AMAN").length },
+    p: PCHART,
+    p_chart: PCHART,
+    processing_speed: avgMs,
+    stalled_orders: stuck,
     metrics: {
       webhook: counters,
       latency,
@@ -203,8 +207,9 @@ export function controlSnapshot(opts: { defectRate?: number; manualMinutesPerOrd
       monthly_orders: monthlyOrders,
       stalled_orders: stuck,
       tracking_coverage_pct: tracePct,
-      defect_daily: defect,
+      processing_speed: avgMs,
       p_chart: PCHART,
+      defect_daily: defect,
       dpmo: {
         before: DPMO_BASELINE,
         after: DPMO_TARGET,

@@ -65,6 +65,8 @@ export type ProductCard = {
   compareAtIdr: number | null;
   imageKey: string;
   isBundle: boolean;
+  /** Komposisi BOM untuk bundle (kosong untuk produk satuan). */
+  components: Array<{ materialCode: string; multiplierQty: number }>;
   sizeLabel: string;
   stockDisplay: number | null;
   stockLabel: string | null;

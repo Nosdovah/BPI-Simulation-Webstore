@@ -121,6 +121,7 @@ export function toCard(
     compareAtIdr: source.compareAtIdr,
     imageKey: source.imageKey,
     isBundle: source.isBundle,
+    components: source.components,
     sizeLabel: source.sizeLabel,
     stockDisplay: stock.value,
     stockLabel: stock.label,
