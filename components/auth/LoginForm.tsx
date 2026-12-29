@@ -10,21 +10,12 @@ import { useState } from "react";
  * (admin → /admin, customer → /akun).
  */
 
-const DEMO_ACCOUNTS = [
-  { email: "superadmin@octarine.test", password: "Super#2026", role: "Super Admin" },
-  { email: "katalog@octarine.test", password: "Katalog#2026", role: "Admin Katalog" },
-  { email: "order@octarine.test", password: "Order#2026", role: "Admin Order" },
-  { email: "gudang@octarine.test", password: "Gudang#2026", role: "Admin Gudang" },
-  { email: "customer@octarine.test", password: "Customer#2026", role: "Customer" },
-];
-
 export function LoginForm({ next }: { next?: string }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showDemo, setShowDemo] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -112,37 +103,6 @@ export function LoginForm({ next }: { next?: string }) {
         </Link>
       </p>
 
-      <div className="mt-8 border-t border-ink/10 pt-4">
-        <button
-          type="button"
-          onClick={() => setShowDemo((v) => !v)}
-          className="text-[11px] uppercase tracking-widest2 text-smoke hover:text-ink"
-        >
-          {showDemo ? "Sembunyikan akun contoh" : "Lihat akun contoh (simulasi)"}
-        </button>
-        {showDemo && (
-          <div className="mt-3 space-y-1">
-            {DEMO_ACCOUNTS.map((a) => (
-              <button
-                key={a.email}
-                type="button"
-                onClick={() => {
-                  setEmail(a.email);
-                  setPassword(a.password);
-                }}
-                className="flex w-full items-center justify-between border border-ink/10 px-3 py-2 text-left text-[11px] hover:bg-bone"
-              >
-                <span className="text-ink">{a.email}</span>
-                <span className="text-smoke">{a.role}</span>
-              </button>
-            ))}
-            <p className="pt-2 text-[10px] leading-relaxed text-smoke">
-              Akun seed hanya untuk simulasi akademik. Hapus/ganti sebelum dipakai
-              untuk data nyata.
-            </p>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

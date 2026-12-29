@@ -16,12 +16,17 @@ if (!baseUrl || !ref) {
 }
 
 const browser = await chromium.launch({ headless: true });
+const erpPassword = process.env.OSR_ERP_ADMIN_PASSWORD || "";
+if (!erpPassword) {
+  console.error("OSR_ERP_ADMIN_PASSWORD wajib diisi");
+  process.exit(2);
+}
 const page = await browser.newPage();
 const out = { ok: false, ref, attempts: [], error: null };
 try {
   await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 30000 });
   await page.fill("#loginUser", "admin");
-  await page.fill("#loginPass", "admin123");
+  await page.fill("#loginPass", erpPassword);
   await Promise.all([
     page.waitForResponse((r) => r.url().includes("/api/auth/login")),
     page.click("#loginCard button"),

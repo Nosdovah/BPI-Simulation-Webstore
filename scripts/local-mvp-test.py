@@ -96,7 +96,7 @@ def erp_call(method, path, body=None, token=None):
 
 
 def erp_login():
-    st, j = erp_call("POST", "/api/auth/login", {"username": "admin", "password": "admin123"})
+    st, j = erp_call("POST", "/api/auth/login", {"username": "admin", "password": os.environ.get("OSR_ERP_ADMIN_PASSWORD", "")})
     assert st == 200, f"login ERP gagal: {st} {j}"
     return j["data"]["token"]
 
@@ -195,7 +195,9 @@ def wait_until(fn, timeout=15.0, interval=0.1):
     return last
 
 
-def web_login(email="katalog@octarine.test", password="Katalog#2026"):
+def web_login(email="katalog@octarine.test", password=None):
+    if password is None:
+        password = os.environ.get("OSR_SEED_KATALOG_PASSWORD", "")
     """Login Webstore dan kembalikan cookie header (tanpa cookie jar global)."""
     # Login Webstore dan tangkap cookie sesi untuk request berikutnya.
     cj = cookiejar.CookieJar()

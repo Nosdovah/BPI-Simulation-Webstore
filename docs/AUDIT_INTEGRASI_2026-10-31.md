@@ -340,7 +340,7 @@ E=https://web-production-e60b55.up.railway.app
 
 # cart: 4 lapis
 curl -s -c jar -X POST $B/api/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"ditoibrahim47@gmail.com","password":"211Bantilan21"}'
+  -d '{"email":"<REDACTED_EMAIL>","password":"<REDACTED_PASSWORD>"}'
 curl -s -b jar $B/api/cart | jq '{backend,count}'
 seq 5 | xargs -P5 -I{} curl -s -b jar -X POST $B/api/cart \
   -H 'Content-Type: application/json' -d '{"sku":"M2291","qty":1}' -o /dev/null

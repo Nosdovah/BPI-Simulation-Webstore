@@ -24,6 +24,7 @@ export type ControlObject = {
   pemilik: string;
   tindakan: string;
   status: "AMAN" | "WASPADA" | "ALERT";
+  metadata?: Record<string, unknown>;
 };
 
 function normCdf(x: number): number {
@@ -165,6 +166,12 @@ export function controlSnapshot(opts: { defectRate?: number; manualMinutesPerOrd
       pemilik: "Tim Sistem / Automation",
       tindakan: "Eskalasi ke antrean worker, skala worker, periksa lock SQLite",
       status: avgMs < 5000 && p95Ms <= 6000 ? "AMAN" : "ALERT",
+      metadata: {
+        source: "webhook_ingest_in_process",
+        scope: "instance Vercel saat ini (akumulator lib/controls.ts + lib/webhooks.ts)",
+        not_end_to_end: true,
+        note: "Latensi ingest webhook in-process, bukan paid_at -> process_at end-to-end di ERP; reset saat cold start/instance berbeda.",
+      },
     },
     {
       id: "stalled_orders",
@@ -198,6 +205,14 @@ export function controlSnapshot(opts: { defectRate?: number; manualMinutesPerOrd
       pemilik: "Kepala Operasi",
       tindakan: "Otomatisasi auto-process dan pantau penghematan >= 184 jam/tahun",
       status: manual <= 0.1 ? "AMAN" : "WASPADA",
+      metadata: {
+        source: "formula_projection",
+        measured: false,
+        formula: "(6.72 - manual_minutes_per_order) * 139 order/bulan * 12 / 60",
+        baseline_minutes_per_order: 6.72,
+        estimated_orders_per_month: monthlyOrders,
+        note: "Proyeksi rumus dari asumsi baseline, bukan pengukuran waktu kerja admin langsung; default 0,08 menit/order dapat ditimpa query manual_minutes.",
+      },
     },
   ];
 
@@ -211,6 +226,23 @@ export function controlSnapshot(opts: { defectRate?: number; manualMinutesPerOrd
     p: PCHART,
     p_chart: PCHART,
     processing_speed: avgMs,
+    processing_speed_metadata: {
+      metric: "p95_cycle_ms",
+      value: p95Ms,
+      source: "webhook_ingest_in_process",
+      scope: "instance Vercel saat ini",
+      end_to_end_erp_latency: false,
+      note: "Bukan latensi siklus paid_at -> process_at di ERP; akumulator in-process bersifat per-instance dan tidak durable lintas cold start.",
+    },
+    manual_workload_metadata: {
+      minutes_per_order: manual,
+      baseline_minutes_per_order: 6.72,
+      saving_hours_per_year: manualSavingsHours,
+      estimated_orders_per_month: monthlyOrders,
+      source: "formula_projection",
+      measured: false,
+      note: "Proyeksi rumus dari asumsi baseline, bukan pengukuran waktu kerja admin langsung.",
+    },
     stalled_orders: stuck,
     metrics: {
       webhook: counters,

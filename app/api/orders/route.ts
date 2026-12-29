@@ -76,6 +76,9 @@ export async function POST(request: Request) {
             contract: existing.erp?.contract ?? null,
             erp_id: existing.erp?.erpId ?? null,
             erp_status: existing.erp?.rawStatus ?? null,
+            erp_status_source: "purchase-order",
+            erp_status_initial: true,
+            erp_status_note: "Status awal pra-worker auto-process; status terbaru dapat sudah process/completed di ERP.",
             error: null,
             degraded: false,
             stock_overlay: erpCfg.stockOverlay,
@@ -296,6 +299,25 @@ export async function POST(request: Request) {
     for (const line of lines) {
       addSold(line.sku, line.delta);
 
+      // ERP sudah memotong stok komponen bundle secara atomik di dalam
+      // transaksi purchase-order. Mengirim stock.updated untuk SKU bundle
+      // (termasuk bundle yang mereferensikan dirinya sendiri / bundle induk)
+      // memicu 422 "Kuota manual bundle dinonaktifkan; pakai BOM".
+      const lineProduct = findProduct(line.sku);
+      if (lineProduct?.isBundle) {
+        if (erp.mode === "push" && erpSynced && erp.stockOverlay === "webhook" && stockOwner !== "erp") {
+          stockEvents.push({
+            sku: line.sku,
+            delta: line.delta,
+            ok: true,
+            skipped: true,
+            reason: "bundle_erp_bom",
+            error: null,
+          });
+        }
+        continue;
+      }
+
       const deductedByErp = Number(erpDeducted?.[line.sku] ?? 0);
       const owesPush =
         erp.mode === "push" &&
@@ -365,6 +387,9 @@ export async function POST(request: Request) {
       contract: order.erp?.contract ?? null,
       erp_id: order.erp?.erpId ?? null,
       erp_status: order.erp?.rawStatus ?? null,
+      erp_status_source: "purchase-order",
+      erp_status_initial: true,
+      erp_status_note: "Status awal pra-worker auto-process; status terbaru dapat sudah process/completed di ERP.",
       error: order.erp?.error ?? null,
       // Order tetap diterima walau ERP down selama mode tidak strict.
       degraded: erp.mode === "push" && !erpSynced,

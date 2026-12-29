@@ -118,7 +118,11 @@ async function main() {
   /* -------------------------------------------------------- D. baca balik --- */
   const lookup = await fetchErpOrder(cfg, ref);
   check("D. order terbaca via /v1/orders/page", lookup.ok && lookup.found, lookup.error ?? ref);
-  check("D. status terbaca = paid", lookup.status === "PAID", `${lookup.rawStatus} → ${lookup.status}`);
+  check(
+    "D. status terbaca = paid atau process",
+    lookup.status === "PAID" || lookup.status === "PROCESS",
+    `${lookup.rawStatus} → ${lookup.status}`,
+  );
   check("D. reference_no cocok", lookup.raw?.reference_no === ref, lookup.raw?.reference_no ?? "-");
 
   /* ------------------------------------------------------------ E. status --- */

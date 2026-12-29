@@ -106,7 +106,7 @@ def erp_call(method, path, body=None, token=None):
 
 
 def erp_login():
-    st, j = erp_call("POST", "/api/auth/login", {"username": "admin", "password": "admin123"})
+    st, j = erp_call("POST", "/api/auth/login", {"username": "admin", "password": os.environ.get("OSR_ERP_ADMIN_PASSWORD", "")})
     ensure(st == 200 and j.get("data", {}).get("token"), f"login ERP gagal {st} {j}")
     return j["data"]["token"]
 
@@ -117,7 +117,7 @@ def web_login():
                                      urllib.request.HTTPCookieProcessor(cj))
     req = urllib.request.Request(WEB_BASE + "/api/auth/login",
                                  data=json.dumps({"email": "katalog@octarine.test",
-                                                  "password": "Katalog#2026"}).encode(),
+                                                  "password": os.environ.get("OSR_SEED_KATALOG_PASSWORD", "")}).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with op.open(req, timeout=30) as r:
         ensure(r.status == 200, f"login Webstore gagal {r.status}")

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { listProducts } from "@/lib/core";
+import { findProduct } from "@/lib/catalog";
 import { liveStock, stockFreshness } from "@/lib/erp/live-stock";
 import { liveCatalog } from "@/lib/erp/live-catalog";
 import type { Gender } from "@/lib/types";
@@ -40,5 +41,22 @@ export async function GET(request: Request) {
 
   const freshness = await stockFreshness(0);
 
-  return NextResponse.json({ ...result, freshness });
+  // Kontrak v1.1: sediakan alias snake_case untuk field lama tanpa menghapus
+  // field yang sudah dipakai UI/storefront (isBundle, materialCode,
+  // multiplierQty). componentName ditambahkan sebagai pelengkap nama komponen.
+  const items = result.items.map((item) => ({
+    ...item,
+    is_bundle: item.isBundle,
+    components: item.components.map((c) => {
+      const comp = findProduct(c.materialCode);
+      return {
+        ...c,
+        component_sku: c.materialCode,
+        multiplier_qty: c.multiplierQty,
+        componentName: comp?.name ?? c.materialCode,
+      };
+    }),
+  }));
+
+  return NextResponse.json({ ...result, items, freshness });
 }

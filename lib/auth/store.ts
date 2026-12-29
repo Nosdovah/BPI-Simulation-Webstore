@@ -291,30 +291,34 @@ async function sbPatch(id: string, patch: Partial<SbUserRow>): Promise<boolean> 
 /* --------------------------------------------------------------- seed --- */
 
 /**
- * Akun awal supaya sistem tidak terkunci di deployment baru.
+ * Akun awal (opsional) supaya deployment baru tetap bisa dibootstrap.
  *
- * Kredensial ini HANYA untuk simulasi akademik. Di produksi nyata, akun
- * seed wajib dihapus setelah SUPER_ADMIN pertama dibuat, dan password-nya
- * diganti.
+ * TIDAK ADA kata sandi nyata di kode sumber publik. Password dibaca dari
+ * environment variable server-side; akun yang env-nya kosong dilewati.
+ * Daftar env: OSR_SEED_SUPERADMIN_PASSWORD, OSR_SEED_KATALOG_PASSWORD,
+ * OSR_SEED_ORDER_PASSWORD, OSR_SEED_GUDANG_PASSWORD,
+ * OSR_SEED_CUSTOMER_PASSWORD.
  */
 const SEED: Array<{
   email: string;
-  password: string;
+  envKey: string;
   name: string;
   role: Role;
 }> = [
-  { email: "superadmin@octarine.test", password: "Super#2026", name: "Super Admin", role: "SUPER_ADMIN" },
-  { email: "katalog@octarine.test", password: "Katalog#2026", name: "Admin Katalog", role: "ADMIN_KATALOG" },
-  { email: "order@octarine.test", password: "Order#2026", name: "Admin Order", role: "ADMIN_ORDER" },
-  { email: "gudang@octarine.test", password: "Gudang#2026", name: "Admin Gudang", role: "ADMIN_GUDANG" },
-  { email: "customer@octarine.test", password: "Customer#2026", name: "Pelanggan Contoh", role: "CUSTOMER" },
+  { email: "superadmin@octarine.test", envKey: "OSR_SEED_SUPERADMIN_PASSWORD", name: "Super Admin", role: "SUPER_ADMIN" },
+  { email: "katalog@octarine.test", envKey: "OSR_SEED_KATALOG_PASSWORD", name: "Admin Katalog", role: "ADMIN_KATALOG" },
+  { email: "order@octarine.test", envKey: "OSR_SEED_ORDER_PASSWORD", name: "Admin Order", role: "ADMIN_ORDER" },
+  { email: "gudang@octarine.test", envKey: "OSR_SEED_GUDANG_PASSWORD", name: "Admin Gudang", role: "ADMIN_GUDANG" },
+  { email: "customer@octarine.test", envKey: "OSR_SEED_CUSTOMER_PASSWORD", name: "Pelanggan Contoh", role: "CUSTOMER" },
 ];
 
 function buildSeed(): StoredUser[] {
   const now = Date.now();
-  return SEED.map((s, i) => {
-    const { hash, salt } = hashPassword(s.password);
-    return {
+  return SEED.flatMap((s, i) => {
+    const password = process.env[s.envKey]?.trim();
+    if (!password) return [];
+    const { hash, salt } = hashPassword(password);
+    return [{
       id: `seed-${i + 1}`,
       email: s.email,
       name: s.name,
@@ -327,7 +331,7 @@ function buildSeed(): StoredUser[] {
       passwordHash: hash,
       passwordSalt: salt,
       updatedAt: now,
-    };
+    }];
   });
 }
 

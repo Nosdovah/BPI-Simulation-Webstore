@@ -190,8 +190,9 @@ export default async function AdminHome({
       <section className="border border-ink/10 bg-bone p-4">
         <p className="text-[10px] uppercase tracking-widest2 text-smoke">Catatan simulasi</p>
         <p className="mt-1 text-[11px] leading-relaxed text-ink/75">
-          Akun seed (superadmin/katalog/order/gudang/customer @octarine.test) dibuat otomatis
-          saat penyimpanan masih kosong. Di deployment serverless tanpa KV, akun yang Anda
+          Akun seed (superadmin/katalog/order/gudang/customer @octarine.test) hanya dibuat
+          saat variabel environment OSR_SEED_*_PASSWORD diisi dan penyimpanan masih kosong.
+          Tidak ada kata sandi bawaan di kode sumber publik. Di deployment serverless tanpa KV, akun yang Anda
           daftarkan sendiri dapat hilang setelah instance dimulai ulang — sambungkan
           Upstash Redis (KV) untuk penyimpanan permanen.
         </p>
