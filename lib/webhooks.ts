@@ -59,6 +59,7 @@ type WebhookState = {
   events: StoredEvent[];
   seen: Map<string, number>;
   lastEventAt: Map<string, number>;
+  statusByRef: Map<string, OrderStatus>;
   latencies: number[];
   counters: {
     received: number;
@@ -85,6 +86,7 @@ function state(receiver = "wms"): WebhookState {
       events: [],
       seen: new Map(),
       lastEventAt: new Map(),
+      statusByRef: new Map(),
       latencies: [],
       counters: {
         received: 0,
@@ -130,6 +132,10 @@ function rehydrate(s: WebhookState, receiver: string) {
         if (ts !== null) {
           const prev = s.lastEventAt.get(entry.order_ref) ?? 0;
           s.lastEventAt.set(entry.order_ref, Math.max(prev, ts));
+        }
+        const raw = String(entry.current_status ?? "").trim().toUpperCase() as OrderStatus;
+        if (entry.applied && ORDER_STATUSES.includes(raw)) {
+          s.statusByRef.set(entry.order_ref, raw);
         }
       }
       s.events.unshift(entry);
@@ -347,7 +353,10 @@ function adaptOrderStatusUpdated(body: WebhookEvent): Record<string, unknown> | 
   };
 }
 
-function applyEvent(body: WebhookEvent): { applied: boolean; note: string | null } {
+function applyEvent(
+  body: WebhookEvent,
+  statusJournal?: Map<string, OrderStatus>,
+): { applied: boolean; note: string | null } {
   const data = adaptOrderStatusUpdated(body) ?? body.data ?? {};
 
   if (body.event === "stock.updated" || body.event === "inventory.updated") {
@@ -395,21 +404,22 @@ function applyEvent(body: WebhookEvent): { applied: boolean; note: string | null
       return { applied: false, note: "ref order kosong (payload ERP cacat)." };
     }
 
-    const order = recallOrder(ref);
-    if (!order) {
-      // Wajar saat proses storefront baru restart atau order dibuat di luar
-      // storefront: status tidak hilang, karena /api/orders/[ref] tetap
-      // merekonsiliasi langsung dari ERP.
-      return {
-        applied: false,
-        note: `order ${ref} belum terdaftar di core; status akan direkonsiliasi dari ERP saat halaman dibuka.`,
-      };
-    }
-
     const rawStatus = String(data.status ?? data.current_status ?? "").trim();
     const mapped = mapErpStatus(rawStatus) as OrderStatus | null;
     if (!mapped || !ORDER_STATUSES.includes(mapped)) {
       return { applied: false, note: `status "${rawStatus}" bukan enum baku.` };
+    }
+
+    const order = recallOrder(ref);
+    if (!order) {
+      // Serverless dingin: full order tidak ada di memori instance ini. Event
+      // tetap diterapkan ke jurnal status receiver agar outbox ERP tidak
+      // menganggap push gagal; tampilan order tetap direkonsiliasi dari ERP.
+      statusJournal?.set(ref, mapped);
+      return {
+        applied: true,
+        note: `order ${ref} belum ada di cache instance; status ${mapped} dicatat di jurnal receiver dan akan direkonsiliasi dari ERP saat halaman dibuka.`,
+      };
     }
 
     const tracking = data.tracking_no ?? data.trackingNo;
@@ -549,23 +559,18 @@ export function ingest(
   if (isCanonical && canonicalStatus) {
     const ref = String(body.order_ref ?? "").trim();
     const order = ref ? recallOrder(ref) : null;
-    if (order && ref) {
-      const current = String(order.erp?.status ?? order.status ?? "").toUpperCase() as OrderStatus;
+    const current = order
+      ? (String(order.erp?.status ?? order.status ?? "").toUpperCase() as OrderStatus)
+      : ref
+        ? s.statusByRef.get(ref)
+        : undefined;
+    if (ref && current) {
       const terminal = ["COMPLETED", "CANCELLED", "RETURNED"];
-      const forward: OrderStatus[] = ORDER_STATUSES.filter(
-        (x) => x !== "CANCELLED" && x !== "RETURNED",
-      );
-      if (
-        current &&
-        ((terminal.includes(current) && canonicalStatus !== current) ||
-          (!terminal.includes(current) &&
-            forward.includes(canonicalStatus) &&
-            forward.indexOf(canonicalStatus) < forward.indexOf(current)))
-      ) {
+      if (terminal.includes(current) && canonicalStatus !== current) {
         return reject(
           409,
           "status_regression",
-          `Status ${canonicalStatus} tidak boleh mundur dari ${current}.`,
+          `Status ${canonicalStatus} tidak boleh mundur dari status terminal ${current}.`,
         );
       }
     }
@@ -580,10 +585,30 @@ export function ingest(
         );
       }
     }
+    if (ref && current) {
+      const forward: OrderStatus[] = ORDER_STATUSES.filter(
+        (x) => x !== "CANCELLED" && x !== "RETURNED",
+      );
+      if (
+        forward.includes(canonicalStatus) &&
+        forward.indexOf(canonicalStatus) < forward.indexOf(current)
+      ) {
+        return reject(
+          409,
+          "status_regression",
+          `Status ${canonicalStatus} tidak boleh mundur dari ${current}.`,
+        );
+      }
+    }
   }
 
-  const result = applyEvent(body);
-  if (result.applied) s.counters.applied += 1;
+  const result = applyEvent(body, s.statusByRef);
+  if (result.applied) {
+    s.counters.applied += 1;
+    if (isCanonical && canonicalStatus && body.order_ref) {
+      s.statusByRef.set(String(body.order_ref).trim(), canonicalStatus);
+    }
+  }
 
   const entry: StoredEvent = {
     ...body,
