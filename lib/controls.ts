@@ -58,6 +58,23 @@ export function zeroDefectPValue(n: number, p0: number): number {
   return Math.pow(1 - p0, n);
 }
 
+/** Timpa jumlah order tertahan dengan angka live dari ERP (bila tersedia). */
+export function applyErpStalled(
+  snapshot: ReturnType<typeof controlSnapshot>,
+  count: number | null
+) {
+  if (count === null || !Number.isFinite(count)) return snapshot;
+  snapshot.stalled_orders = count;
+  snapshot.metrics.stalled_orders = count;
+  const obj = snapshot.objects.find((o) => o.id === "stalled_orders");
+  if (obj) {
+    obj.nilai = count;
+    obj.status = count === 0 ? "AMAN" : "ALERT";
+  }
+  snapshot.counts.aman = snapshot.objects.filter((o) => o.status === "AMAN").length;
+  return snapshot;
+}
+
 export function defectAlert(rate: number) {
   const alerts = rate > DAILY_DEFECT_LIMIT
     ? [{

@@ -2,7 +2,8 @@ import Link from "next/link";
 import { requireAdminPage } from "@/lib/auth/page-guard";
 import { can, effectivePermissions, ROLE_DEFS } from "@/lib/auth/rbac";
 import { countUsers, storeBackend } from "@/lib/auth/store";
-import { controlSnapshot } from "@/lib/controls";
+import { applyErpStalled, controlSnapshot } from "@/lib/controls";
+import { erpStalledCount } from "@/lib/erp/order-exceptions";
 
 export const dynamic = "force-dynamic";
 
@@ -60,7 +61,7 @@ export default async function AdminHome({
 
   const canReadUsers = can(session.roles, "user:read");
   const counts = canReadUsers ? await countUsers() : null;
-  const kendali = controlSnapshot();
+  const kendali = applyErpStalled(controlSnapshot(), await erpStalledCount());
 
   return (
     <div className="space-y-8">

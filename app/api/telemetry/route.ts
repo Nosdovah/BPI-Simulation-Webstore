@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { pushTelemetry, readTelemetry } from "@/lib/state";
-import { controlSnapshot } from "@/lib/controls";
+import { applyErpStalled, controlSnapshot } from "@/lib/controls";
+import { erpStalledCount } from "@/lib/erp/order-exceptions";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,10 @@ export async function GET(request: Request) {
   const manual = manualRaw !== null && Number.isFinite(Number(manualRaw))
     ? Number(manualRaw)
     : undefined;
-  const snapshot = controlSnapshot({ defectRate, manualMinutesPerOrder: manual });
+  const snapshot = applyErpStalled(
+    controlSnapshot({ defectRate, manualMinutesPerOrder: manual }),
+    await erpStalledCount()
+  );
   return NextResponse.json({
     ok: true,
     entries: readTelemetry(),
