@@ -111,6 +111,9 @@ export type ErpBundleStockSummary = {
   oversell: number;
   understate: number;
   matched: number;
+  bom_sku_mismatch_rows?: number;
+  self_ref_count?: number;
+  dangling_component_count?: number;
 };
 
 /** `GET /api/to-be/sales-summary` */
@@ -194,6 +197,12 @@ export type ErpIntegrity = {
   duplicate_skus: string[];
   bundles_without_components: string[];
   missing_components: Array<{ sku: string; missing: string[] }>;
+  /** Jumlah baris BOM yang menunjuk bundle itu sendiri (product_id atau SKU). */
+  self_ref_count: number;
+  self_references: Array<{ sku: string; product_id: number; component_sku: string }>;
+  /** Jumlah baris BOM yang product_id/SKU-nya tidak ada di master. */
+  dangling_component_count: number;
+  dangling_components: Array<{ sku: string; product_id: number; component_sku: string }>;
   missing_price: string[];
   negative_stock: string[];
   bundle_stock_summary: ErpBundleStockSummary | null;

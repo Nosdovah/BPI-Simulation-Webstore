@@ -50,6 +50,23 @@ async function main() {
   mkdirSync(outDir, { recursive: true });
 
   const prev = readPreviousManifest();
+  const { integrity } = snapshot;
+  const selfRefSkus = [
+    ...new Set((integrity.self_references || []).map((r) => r.sku).filter(Boolean)),
+  ].sort();
+  const danglingSkus = [
+    ...new Set((integrity.dangling_components || []).map((r) => r.sku).filter(Boolean)),
+  ].sort();
+  const affectedBundleSkus = [...new Set([...selfRefSkus, ...danglingSkus])].sort();
+  const warnings = {
+    blocking: false,
+    self_ref_count: integrity.self_ref_count || 0,
+    self_ref_skus: selfRefSkus,
+    dangling_component_count: integrity.dangling_component_count || 0,
+    dangling_component_skus: danglingSkus,
+    affected_bundle_sku_count: affectedBundleSkus.length,
+    affected_bundle_skus: affectedBundleSkus,
+  };
   const manifest = {
     contract: snapshot.contract,
     fetched_at: snapshot.fetched_at,
@@ -57,6 +74,7 @@ async function main() {
     checksum: snapshot.checksum,
     counts: snapshot.counts,
     integrity: snapshot.integrity,
+    warnings,
     previous: prev
       ? {
           fetched_at: prev.fetched_at,
@@ -82,7 +100,6 @@ async function main() {
       `${fmt(snapshot.counts.bundles)} bundle`,
   );
 
-  const { integrity } = snapshot;
   console.log(
     `  katalog  : metadata.count=${fmt(integrity.catalog_count_expected)} · ` +
       `diterima=${fmt(integrity.catalog_count_actual)} · ` +
@@ -152,6 +169,25 @@ async function main() {
     }
   } else {
     console.log("  ✓ integritas referensial bersih");
+  }
+
+  if (warnings.self_ref_count > 0 || warnings.dangling_component_count > 0) {
+    console.log("  ⚠ peringatan non-pemblokir (tidak memengaruhi exit code):");
+    if (warnings.self_ref_count > 0) {
+      console.log(
+        `    self_ref_count=${warnings.self_ref_count} · SKU: ${warnings.self_ref_skus.join(", ")}`,
+      );
+    }
+    if (warnings.dangling_component_count > 0) {
+      console.log(
+        `    dangling_component_count=${warnings.dangling_component_count} · SKU: ` +
+          warnings.dangling_component_skus.join(", "),
+      );
+    }
+    console.log(
+      `    ${warnings.affected_bundle_sku_count} SKU bundle unik terdampak: ` +
+        warnings.affected_bundle_skus.join(", "),
+    );
   }
 
   if (snapshot.integrity.duplicates_dropped > 0) {

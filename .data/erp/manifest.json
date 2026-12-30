@@ -1,8 +1,8 @@
 {
   "contract": "perpack-replica",
-  "fetched_at": "2026-11-01T05:40:12.136Z",
+  "fetched_at": "2026-12-30T05:12:39.627Z",
   "base_url": "https://web-production-e60b55.up.railway.app",
-  "checksum": "32bcd2294feb1d02daea11d90ab8ad9cb2e8e658e988f47a50b141b28bc8f6d2",
+  "checksum": "d3432b419d788aebe8e7278f5c3db2695223d85be1c753487bcb9d4e062ccf40",
   "counts": {
     "products": 3711,
     "products_raw": 3711,
@@ -20,6 +20,42 @@
     "duplicate_skus": [],
     "bundles_without_components": [],
     "missing_components": [],
+    "self_ref_count": 3,
+    "self_references": [
+      {
+        "sku": "M1003-RomanceWish-30ml-A2",
+        "product_id": 1390,
+        "component_sku": "M1003-RomanceWish-30ml-A2"
+      },
+      {
+        "sku": "M1071-ZamaraFruity-30ml-C1",
+        "product_id": 2526,
+        "component_sku": "M1071-ZamaraFruity-30ml-C1"
+      },
+      {
+        "sku": "M927-GamuciGardenia-30ml-C1",
+        "product_id": 1928,
+        "component_sku": "M927-GamuciGardenia-30ml-C1"
+      }
+    ],
+    "dangling_component_count": 3,
+    "dangling_components": [
+      {
+        "sku": "GamuciGardenia+KingRaffi-30ml-A1",
+        "product_id": 1928,
+        "component_sku": "M927-GamuciGardenia-30ml-C1"
+      },
+      {
+        "sku": "GamuciGardenia2pcs-30ml-A1",
+        "product_id": 1928,
+        "component_sku": "M927-GamuciGardenia-30ml-C1"
+      },
+      {
+        "sku": "M927-GamuciGardenia-30ml-C1",
+        "product_id": 1928,
+        "component_sku": "M927-GamuciGardenia-30ml-C1"
+      }
+    ],
     "missing_price": [
       "ZF30M",
       "3pcsElixirOne+BlackOpm20ml-A1",
@@ -38,22 +74,47 @@
     "negative_stock": [],
     "bundle_stock_summary": {
       "total_bundles": 3024,
-      "oversell": 7,
-      "understate": 916,
-      "matched": 2101
+      "oversell": 117,
+      "understate": 911,
+      "matched": 1996,
+      "bom_sku_mismatch_rows": 0,
+      "zero_sellable": 279
     },
     "warehouse_breakdown_available": true,
     "duplicates_dropped": 0,
     "duplicates_dropped_skus": []
   },
+  "warnings": {
+    "blocking": false,
+    "self_ref_count": 3,
+    "self_ref_skus": [
+      "M1003-RomanceWish-30ml-A2",
+      "M1071-ZamaraFruity-30ml-C1",
+      "M927-GamuciGardenia-30ml-C1"
+    ],
+    "dangling_component_count": 3,
+    "dangling_component_skus": [
+      "GamuciGardenia+KingRaffi-30ml-A1",
+      "GamuciGardenia2pcs-30ml-A1",
+      "M927-GamuciGardenia-30ml-C1"
+    ],
+    "affected_bundle_sku_count": 5,
+    "affected_bundle_skus": [
+      "GamuciGardenia+KingRaffi-30ml-A1",
+      "GamuciGardenia2pcs-30ml-A1",
+      "M1003-RomanceWish-30ml-A2",
+      "M1071-ZamaraFruity-30ml-C1",
+      "M927-GamuciGardenia-30ml-C1"
+    ]
+  },
   "previous": {
-    "fetched_at": "2026-10-31T15:18:17.063Z",
-    "checksum": "3754bd29b0bd5da57f133c5493390dfbfb4f9758a7e2eec239774cb081276359",
+    "fetched_at": "2026-12-30T05:10:42.302Z",
+    "checksum": "d3432b419d788aebe8e7278f5c3db2695223d85be1c753487bcb9d4e062ccf40",
     "counts": {
-      "products": 3712,
-      "products_raw": 3712,
+      "products": 3711,
+      "products_raw": 3711,
       "duplicates_dropped": 0,
-      "variants": 3712,
+      "variants": 3711,
       "groups": 302,
       "warehouses": 2,
       "channels": 10,
