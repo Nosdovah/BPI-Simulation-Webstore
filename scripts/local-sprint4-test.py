@@ -587,6 +587,17 @@ def run_tests(ctx):
         ensure(len(hits) == 100, f"events WH09 {len(hits)}")
         empty = [e for e in hits if not e.get("order_ref") or not e.get("current_status")]
         ensure(not empty, "ada payload kosong")
+        st_unauth, _ = erp_call("GET", "/api/webhooks/wms/telemetry?limit=200")
+        ensure(st_unauth == 401, f"telemetry ERP tanpa token {st_unauth}")
+        st_persist, jt = erp_call("GET", "/api/webhooks/wms/telemetry?limit=200", token=token)
+        ensure(st_persist == 200 and isinstance(jt, dict), f"telemetry ERP ber-token {st_persist} {jt}")
+        tdata = jt.get("data") or {}
+        tentries = tdata.get("entries") or []
+        ensure(len(tentries) > 0, f"entries persist kosong: {tentries}")
+        ensure(tdata.get("metadata", {}).get("entries_total", 0) >= len(tentries),
+               f"metadata entries_total {tdata.get('metadata')}")
+        ensure(all("payload" not in e and "effect" not in e for e in tentries),
+               "payload/effect mentah bocor di entries")
         pval = (1 - 0.8058) ** 100
         ensure(pval <= 0.001, f"p={pval}")
         defect_count = len(empty)
@@ -597,7 +608,10 @@ def run_tests(ctx):
                 "p_value": float(f"{pval:.3e}"),
                 "p_value_is_binomial_test_statistic": True,
                 "p_value_note": "p-value uji binomial (probabilitas 0 cacat di bawah asumsi cacat 0,1942), bukan proporsi cacat harian p",
-                "p_le_0_001": True}
+                "p_le_0_001": True,
+                "persistent_entries": len(tentries),
+                "erp_telemetry_unauth_http": st_unauth,
+                "erp_telemetry_auth_http": st_persist}
     record("TC-WH-09", "100 event dari 20 order tanpa payload kosong (p <= 0,001)", tc_wh09)
 
     def tc_wh10():
@@ -969,8 +983,57 @@ def run_tests(ctx):
         m2 = (j2.get("snapshot") or j2).get("metrics", {}).get("defect_daily", {})
         ensure(m1.get("alert_count") == 0, f"0.001 alerts {m1}")
         ensure(m2.get("alert_count") == 1, f"0.002 alerts {m2}")
+        j = telemetry()
+        ents = j.get("entries") or []
+        ensure(j.get("entries_source") == "erp_persistent", f"entries_source {j.get('entries_source')}")
+        ensure(j.get("entries_count") == len(ents) and len(ents) > 0,
+               f"entries_count {j.get('entries_count')} len {len(ents)}")
+        series = j.get("daily_series") or []
+        points = j.get("p_chart_live") or []
+        ensure(isinstance(points, list) and len(points) == len(series) and points,
+               f"p_chart_live {len(points)} series {len(series)}")
+        ensure(j.get("p_daily") == points, "p_daily != p_chart_live")
+        meta = j.get("p_chart_live_metadata") or {}
+        ensure(meta.get("p_bar_basis") == "fase_1_frozen_baseline", f"p_bar_basis {meta}")
+        for pt in points:
+            need = {"date", "n", "d", "p", "ucl", "lcl", "special_cause", "signal_type"}
+            ensure(need.issubset(pt.keys()), f"field p chart kurang: {pt}")
+            if pt["n"] == 0:
+                ensure(pt["p"] is None and pt["special_cause"] is False, f"n=0 salah: {pt}")
+            else:
+                ensure(abs(pt["p"] - pt["d"] / pt["n"]) < 1e-6, f"p != d/n: {pt}")
+                want = pt["p"] > pt["ucl"] or pt["p"] < pt["lcl"]
+                ensure(pt["special_cause"] == want, f"special_cause salah: {pt}")
+        blob = json.dumps(j)
+        ensure("NaN" not in blob and "Infinity" not in blob, "NaN/Infinity di telemetry")
+        db_exec("INSERT INTO webhook_events (event_id, event, payload, applied, effect) "
+                "VALUES (?,?,?,?,?)",
+                ("CTRL02-GUARD-OOO", "order.status_updated", "{}", 0,
+                 json.dumps({"applied": False, "reason": "out_of_order"})))
+        db_exec("INSERT INTO webhook_events (event_id, event, payload, applied, effect) "
+                "VALUES (?,?,?,?,?)",
+                ("CTRL02-GUARD-REG", "order.status_updated", "{}", 0,
+                 json.dumps({"applied": False, "reason": "status_regression"})))
+        stg, jg = erp_call("GET", "/api/webhooks/wms/telemetry?limit=200", token=token)
+        ensure(stg == 200 and isinstance(jg, dict), f"telemetry guard ERP {stg} {jg}")
+        gd = (jg.get("data") or {}) if isinstance(jg, dict) else {}
+        gm = gd.get("metadata") or {}
+        guard_rows = [e for e in (gd.get("entries") or []) if e.get("status") == "guard_rejected"]
+        guard_reasons = {e.get("reason") for e in guard_rows}
+        ensure(gm.get("guard_rejected_events", 0) >= 2, f"guard count {gm}")
+        ensure({"out_of_order", "status_regression"}.issubset(guard_reasons),
+               f"guard reasons {guard_reasons}")
+        ensure(gm.get("total_unfiltered_events") == gm.get("applied_events", 0)
+               + gm.get("defect_events", 0) + gm.get("guard_rejected_events", 0)
+               + gm.get("unclassified_failed_events", 0), f"audit total {gm}")
         return {"rate_0001_alert_count": m1.get("alert_count"),
-                "rate_0002_alert_count": m2.get("alert_count")}
+                "rate_0002_alert_count": m2.get("alert_count"),
+                "entries_source": j.get("entries_source"),
+                "entries_count": j.get("entries_count"),
+                "daily_points": len(points),
+                "p_bar_basis": meta.get("p_bar_basis"),
+                "guard_rejected_events": gm.get("guard_rejected_events"),
+                "guard_reasons_seen": sorted(guard_reasons)}
     record("TC-CTRL-02", "Alert proporsi cacat 0,001 tanpa alert dan 0,002 satu alert", tc_ctrl02)
 
     def tc_ctrl03():
