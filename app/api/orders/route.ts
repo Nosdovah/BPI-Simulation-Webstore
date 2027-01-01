@@ -8,9 +8,10 @@ import { consumeCart, readCart } from "@/lib/cart-server";
 import {
   applyErpPush,
   buildOrder,
-  findOrderByIdempotencyKey,
+  findIdempotencyRecord,
+  idempotencyPayloadHash,
   nextOrderRef,
-  rememberIdempotencyKey,
+  rememberIdempotencyRecord,
   rememberOrder,
   signOrder,
 } from "@/lib/orders";
@@ -39,6 +40,13 @@ const COURIER_COST: Record<string, number> = {
   instant: 32000,
 };
 
+function normalizeItems(items: Payload["items"]): Array<{ sku: string; qty: number }> {
+  return (items ?? []).filter(
+    (i): i is { sku: string; qty: number } =>
+      typeof i?.sku === "string" && Number(i?.qty) > 0,
+  );
+}
+
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as Payload;
 
@@ -58,10 +66,44 @@ export async function POST(request: Request) {
     );
   }
 
-  /* Idempotensi: key yang sama (klik ganda / retry) mengembalikan order lama. */
-  if (body.idempotency_key) {
-    const existing = findOrderByIdempotencyKey(body.idempotency_key);
-    if (existing) {
+  const userId = session.uid;
+  const idempotencyKey =
+    typeof body.idempotency_key === "string" && body.idempotency_key.trim()
+      ? body.idempotency_key.trim()
+      : null;
+
+  /* Idempotensi per (user_id dari sesi, key):
+   * - user sama + key sama + payload sama  → order lama, idempotent:true
+   * - user sama + key sama + payload beda  → 409 IDEMPOTENCY_PAYLOAD_MISMATCH
+   * - user beda + key sama                 → independen (tidak melihat order user lain)
+   */
+  if (idempotencyKey) {
+    const existingRecord = await findIdempotencyRecord(userId, idempotencyKey);
+    if (existingRecord) {
+      let comparisonItems = normalizeItems(body.items);
+      if (comparisonItems.length === 0) {
+        try {
+          const serverLines = await readCart(userId);
+          if (serverLines.length > 0) comparisonItems = normalizeItems(serverLines);
+        } catch {
+          // Retry idempotent dengan body tanpa item tetap boleh selama key cocok.
+        }
+      }
+      if (
+        comparisonItems.length > 0 &&
+        idempotencyPayloadHash(comparisonItems) !== existingRecord.payloadHash
+      ) {
+        return NextResponse.json(
+          {
+            error: "IDEMPOTENCY_PAYLOAD_MISMATCH",
+            message:
+              "Idempotency key sudah pernah dipakai dengan SKU/qty yang berbeda. Gunakan key baru untuk keranjang yang berubah.",
+          },
+          { status: 409 },
+        );
+      }
+
+      const existing = existingRecord.order;
       const erpCfg = resolveErpOrderConfig();
       return NextResponse.json(
         {
@@ -97,12 +139,9 @@ export async function POST(request: Request) {
    * langsung untuk pengujian kontrak). */
   let rawItems: Array<{ sku: string; qty: number }>;
   try {
-    const serverLines = await readCart(session.uid);
+    const serverLines = await readCart(userId);
     const source = serverLines.length > 0 ? serverLines : (body.items ?? []);
-    rawItems = source.filter(
-      (i): i is { sku: string; qty: number } =>
-        typeof i?.sku === "string" && Number(i?.qty) > 0,
-    );
+    rawItems = normalizeItems(source);
   } catch (err) {
     pushTelemetry({ event: "cart_read_failed", stage: "checkout", error: String(err) });
     return NextResponse.json(
@@ -354,14 +393,16 @@ export async function POST(request: Request) {
   }
 
   rememberOrder(order);
-  rememberIdempotencyKey(body.idempotency_key, order.ref);
+  if (idempotencyKey) {
+    await rememberIdempotencyRecord(userId, idempotencyKey, idempotencyPayloadHash(rawItems), order);
+  }
 
   /* Keranjang server-side dikosongkan setelah order benar-benar tercatat.
    * Pemiliknya sudah pasti sesi (gerbang di atas), jadi tidak ada cabang
    * "tamu" di sini. Kegagalan di sini tidak membatalkan order — order sudah
    * sah, keranjang hanya perlu dibersihkan. */
   try {
-    await consumeCart(session.uid);
+    await consumeCart(userId);
   } catch (err) {
     pushTelemetry({ event: "cart_consume_failed", ref: order.ref, error: String(err) });
   }
@@ -371,7 +412,7 @@ export async function POST(request: Request) {
     ref: order.ref,
     total: order.totalIdr,
     items: items.length,
-    idempotency_key: body.idempotency_key ?? null,
+    idempotency_key: idempotencyKey,
     erp_synced: erpSynced,
   });
 

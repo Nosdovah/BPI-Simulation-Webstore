@@ -1,4 +1,6 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type {
   ErpLink,
   Order,
@@ -6,6 +8,7 @@ import type {
   OrderItem,
 } from "./types";
 import type { PushOrderResult, ErpOrderLookup } from "./erp/types";
+import { sbConfig, sbFetch } from "./supabase";
 
 const SECRET = process.env.OSR_ORDER_SECRET ?? "osr-store-dev-secret-2026";
 
@@ -90,9 +93,40 @@ export function recentOrders(limit = 20): Order[] {
     .slice(0, limit);
 }
 
-/* Idempotensi checkout: idempotency_key -> ref. Klik ganda / retry dengan key
- * yang sama mengembalikan order yang sama, bukan membuat order ganda di ERP. */
-type IdemMemory = Map<string, string>;
+/* Idempotensi checkout: kunci selalu per (user_id, idempotency_key).
+ *
+ * - user_id berasal dari sesi server (uid), BUKAN dari body request.
+ * - payload_hash = hash kanonik SKU+qty; key sama dengan payload beda = 409.
+ * - backend: Supabase `osr_order_idempotency` (unique PK user_id+key) bila
+ *   dikonfigurasi, fallback file `.data/order-idempotency.json` / memori lokal.
+ * - user berbeda boleh memakai key yang sama tanpa saling melihat order.
+ */
+export type IdempotencyRecord = {
+  userId: string;
+  key: string;
+  payloadHash: string;
+  ref: string;
+  order: Order;
+  createdAt: number;
+};
+
+export function idempotencyPayloadHash(
+  items: Array<{ sku?: unknown; qty?: unknown }>,
+): string {
+  const totals = new Map<string, number>();
+  for (const item of items) {
+    const sku = typeof item?.sku === "string" ? item.sku.trim() : "";
+    const qtyRaw = Number(item?.qty);
+    if (!sku || !Number.isFinite(qtyRaw) || qtyRaw <= 0) continue;
+    const qty = Math.trunc(qtyRaw);
+    if (qty <= 0) continue;
+    totals.set(sku, (totals.get(sku) ?? 0) + qty);
+  }
+  const canonical = Array.from(totals.entries()).sort(([a], [b]) => a.localeCompare(b));
+  return `sha256:${createHash("sha256").update(JSON.stringify(canonical)).digest("hex")}`;
+}
+
+type IdemMemory = Map<string, IdempotencyRecord>;
 const globalIdem = globalThis as unknown as { __osrIdem?: IdemMemory };
 
 function idemMemory(): IdemMemory {
@@ -100,15 +134,186 @@ function idemMemory(): IdemMemory {
   return globalIdem.__osrIdem;
 }
 
-export function findOrderByIdempotencyKey(key: string | null | undefined): Order | null {
-  if (!key) return null;
-  const ref = idemMemory().get(key);
-  return ref ? recallOrder(ref) : null;
+function idemMapKey(userId: string, key: string): string {
+  return `${userId}\u0000${key}`;
 }
 
-export function rememberIdempotencyKey(key: string | null | undefined, ref: string): void {
-  if (!key) return;
-  idemMemory().set(key, ref);
+type IdemFileShape = Record<string, IdempotencyRecord>;
+let resolvedIdemFile: { path: string; backend: "file" | "memory" } | null | undefined;
+
+function isWritableDir(dir: string): boolean {
+  const probe = path.join(dir, `.probe-idem-${process.pid}-${Date.now()}-${Math.random()}`);
+  try {
+    writeFileSync(probe, "ok", "utf8");
+    unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveIdemFile(): { path: string; backend: "file" | "memory" } | null {
+  if (resolvedIdemFile !== undefined) return resolvedIdemFile;
+  const candidates = [
+    { path: path.join(process.cwd(), ".data", "order-idempotency.json"), backend: "file" as const },
+    { path: path.join("/tmp", "osr-data", "order-idempotency.json"), backend: "memory" as const },
+  ];
+  for (const candidate of candidates) {
+    try {
+      const dir = path.dirname(candidate.path);
+      mkdirSync(dir, { recursive: true });
+      if (!isWritableDir(dir)) continue;
+      resolvedIdemFile = candidate;
+      return candidate;
+    } catch {
+      // coba kandidat berikutnya
+    }
+  }
+  resolvedIdemFile = null;
+  return null;
+}
+
+function readIdemFileStore(): IdemFileShape {
+  const target = resolveIdemFile();
+  if (!target) return {};
+  if (!existsSync(target.path)) return {};
+  try {
+    return JSON.parse(readFileSync(target.path, "utf8")) as IdemFileShape;
+  } catch {
+    return {};
+  }
+}
+
+function writeIdemFileStore(data: IdemFileShape): void {
+  const target = resolveIdemFile();
+  if (!target) return;
+  try {
+    writeFileSync(target.path, JSON.stringify(data), "utf8");
+  } catch {
+    resolvedIdemFile = null;
+  }
+}
+
+function localFindIdempotencyRecord(userId: string, key: string): IdempotencyRecord | null {
+  const mapKey = idemMapKey(userId, key);
+  if (resolveIdemFile()) {
+    const rec = readIdemFileStore()[mapKey];
+    if (rec) return rec;
+  }
+  return idemMemory().get(mapKey) ?? null;
+}
+
+function localSaveIdempotencyRecord(record: IdempotencyRecord): void {
+  const mapKey = idemMapKey(record.userId, record.key);
+  if (resolveIdemFile()) {
+    const store = readIdemFileStore();
+    store[mapKey] = record;
+    writeIdemFileStore(store);
+  } else {
+    idemMemory().set(mapKey, record);
+  }
+}
+
+type SbIdemRow = {
+  user_id: string;
+  idempotency_key: string;
+  payload_hash: string;
+  order_ref: string;
+  order_payload: Order;
+  created_at_ms: number;
+};
+
+async function sbFindIdempotencyRecord(
+  userId: string,
+  key: string,
+): Promise<IdempotencyRecord | null | "unavailable"> {
+  if (!sbConfig()) return "unavailable";
+  try {
+    const q =
+      `/rest/v1/osr_order_idempotency?user_id=eq.${encodeURIComponent(userId)}` +
+      `&idempotency_key=eq.${encodeURIComponent(key)}` +
+      `&select=user_id,idempotency_key,payload_hash,order_ref,order_payload,created_at_ms&limit=1`;
+    const rows = await sbFetch<SbIdemRow[]>(q, { soft: true });
+    if (rows === null) return "unavailable";
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      userId: row.user_id,
+      key: row.idempotency_key,
+      payloadHash: row.payload_hash,
+      ref: row.order_ref,
+      order: row.order_payload,
+      createdAt: Number(row.created_at_ms) || Date.now(),
+    };
+  } catch {
+    return "unavailable";
+  }
+}
+
+async function sbSaveIdempotencyRecord(record: IdempotencyRecord): Promise<boolean> {
+  if (!sbConfig()) return false;
+  try {
+    await sbFetch("/rest/v1/osr_order_idempotency?on_conflict=user_id,idempotency_key", {
+      method: "POST",
+      headers: {
+        Prefer: "resolution=ignore-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        user_id: record.userId,
+        idempotency_key: record.key,
+        payload_hash: record.payloadHash,
+        order_ref: record.ref,
+        order_payload: record.order,
+        created_at_ms: record.createdAt,
+      }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findIdempotencyRecord(
+  userId: string,
+  key: string,
+): Promise<IdempotencyRecord | null> {
+  if (!userId || !key) return null;
+  if (sbConfig()) {
+    const fromSb = await sbFindIdempotencyRecord(userId, key);
+    if (fromSb !== "unavailable") return fromSb;
+  }
+  return localFindIdempotencyRecord(userId, key);
+}
+
+export async function rememberIdempotencyRecord(
+  userId: string,
+  key: string,
+  payloadHash: string,
+  order: Order,
+): Promise<void> {
+  if (!userId || !key) return;
+  const record: IdempotencyRecord = {
+    userId,
+    key,
+    payloadHash,
+    ref: order.ref,
+    order,
+    createdAt: Date.now(),
+  };
+  if (sbConfig()) {
+    const saved = await sbSaveIdempotencyRecord(record);
+    if (saved) return;
+  }
+  localSaveIdempotencyRecord(record);
+}
+
+/** Keputusan idempotensi murni untuk diuji: new / same / mismatch. */
+export function evaluateIdempotency(
+  record: IdempotencyRecord | null,
+  payloadHash: string,
+): "new" | "same" | "mismatch" {
+  if (!record) return "new";
+  return record.payloadHash === payloadHash ? "same" : "mismatch";
 }
 
 /**

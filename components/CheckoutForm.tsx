@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCart } from "./CartProvider";
-import { checkoutKey, readCheckoutDraft, saveCheckoutDraft } from "@/lib/cart";
+import { newCheckoutKey, readCheckoutDraft, saveCheckoutDraft } from "@/lib/cart";
 import { formatIdr, formatNumber } from "@/lib/format";
 
 type Resolved = {
@@ -46,13 +46,78 @@ const EMPTY: Draft = {
 };
 
 export function CheckoutForm() {
-  const { lines, clear, ready } = useCart();
+  const { lines, clear, ready, guest } = useCart();
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [resolved, setResolved] = useState<Record<string, Resolved>>({});
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<Array<{ sku: string; error: string | null }>>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState("");
+  const keyRef = useRef("");
+  const keyDepsRef = useRef<string | null>(null);
+  const identityRef = useRef<string | null>(null);
+
+  const rotateCheckoutKey = useCallback(() => {
+    const next = newCheckoutKey();
+    keyRef.current = next;
+    setCheckoutIdempotencyKey(next);
+    return next;
+  }, []);
+
+  // Inisialisasi hanya di klien: render server & klien pertama sama-sama "".
+  useEffect(() => {
+    rotateCheckoutKey();
+  }, [rotateCheckoutKey]);
+
+  const cartFingerprint = useMemo(
+    () =>
+      [...lines]
+        .map((l) => `${l.sku}x${l.qty}`)
+        .sort()
+        .join("|") + `|guest=${guest}`,
+    [lines, guest],
+  );
+
+  // Isi/qty keranjang, login/logout, atau ganti akun → percobaan checkout baru.
+  useEffect(() => {
+    if (keyDepsRef.current === null) {
+      keyDepsRef.current = cartFingerprint;
+      return;
+    }
+    if (keyDepsRef.current !== cartFingerprint) {
+      keyDepsRef.current = cartFingerprint;
+      rotateCheckoutKey();
+    }
+  }, [cartFingerprint, rotateCheckoutKey]);
+
+  useEffect(() => {
+    let alive = true;
+    async function checkIdentity() {
+      let uid = "guest";
+      try {
+        const res = await fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { user?: { uid?: string } };
+          uid = String(data.user?.uid ?? "user");
+        }
+      } catch {
+        return;
+      }
+      if (!alive) return;
+      if (identityRef.current !== null && identityRef.current !== uid) {
+        rotateCheckoutKey();
+      }
+      identityRef.current = uid;
+    }
+    void checkIdentity();
+    const onFocus = () => void checkIdentity();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [rotateCheckoutKey]);
 
   useEffect(() => {
     const saved = readCheckoutDraft<Draft>();
@@ -102,6 +167,7 @@ export function CheckoutForm() {
     }
 
     setSubmitting(true);
+    const activeIdempotencyKey = keyRef.current || rotateCheckoutKey();
     try {
       const res = await fetch("/api/orders", {
         method: "POST",
@@ -119,17 +185,26 @@ export function CheckoutForm() {
           },
           items: lines.map((l) => ({ sku: l.sku, qty: l.qty })),
           client_ref: `cart_${skusKey.length}`,
-          idempotency_key: checkoutKey(),
+          idempotency_key: activeIdempotencyKey,
         }),
       });
 
       const data = await res.json();
 
       if (!res.ok) {
+        // 4xx definitif = percobaan gagal tuntas; key dirotasi agar tidak
+        // memakai ulang key lama. 408/429 dan 5xx/retry jaringan mempertahankan key.
+        const definitive4xx =
+          res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+        if (definitive4xx) rotateCheckoutKey();
         if (res.status === 401) {
           // Sesi habis / belum masuk: kirim ke gerbang masuk dengan tujuan balik
           // ke checkout. Isi keranjang tetap di server, jadi tidak hilang.
           router.push("/login?next=%2Fcheckout&reason=cart");
+          return;
+        }
+        if (res.status === 409 && data.error === "IDEMPOTENCY_PAYLOAD_MISMATCH") {
+          setError(data.message ?? "Payload checkout berbeda untuk idempotency key yang sama.");
           return;
         }
         if (res.status === 409) {
@@ -147,6 +222,8 @@ export function CheckoutForm() {
         return;
       }
 
+      // Sukses = percobaan selesai; key berikutnya selalu baru.
+      rotateCheckoutKey();
       clear();
       const token = encodeURIComponent(data.token as string);
       router.push(`/order/${data.ref}?k=${token}`);
@@ -326,7 +403,7 @@ export function CheckoutForm() {
         </button>
         <p className="mt-3 text-[10px] leading-relaxed text-smoke">
           Pembayaran diverifikasi otomatis. Idempotency key aktif:{" "}
-          <span className="font-mono">{checkoutKey()}</span> — klik ganda tidak
+          <span className="font-mono">{checkoutIdempotencyKey || "menyiapkan…"}</span> — klik ganda tidak
           menggandakan order.
         </p>
         <Link href="/cart" className="mt-3 block text-center text-[10px] uppercase tracking-widest2 text-smoke underline underline-offset-4">

@@ -26,8 +26,29 @@ export function cartCount(lines: CartLine[]): number {
   return lines.reduce((a, l) => a + l.qty, 0);
 }
 
-/** Idempotency key stabil per bentuk keranjang (blueprint §6.4). */
-export function checkoutKey(lines: CartLine[] = []): string {
+/**
+ * Idempotency key unik untuk satu percobaan checkout.
+ *
+ * `crypto.randomUUID()` dipakai bila tersedia; fallback-nya memakai
+ * `crypto.getRandomValues()` (bukan Math.random) supaya tetap acak dan aman.
+ * Dipanggil di sisi klien setelah mount agar tidak terjadi hydration mismatch.
+ */
+export function newCheckoutKey(): string {
+  const c = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (c && typeof c.randomUUID === "function") {
+    return `chk_${c.randomUUID()}`;
+  }
+  if (!c || typeof c.getRandomValues !== "function") {
+    throw new Error("Web Crypto tidak tersedia untuk membuat idempotency key yang aman");
+  }
+  const bytes = new Uint8Array(16);
+  c.getRandomValues(bytes);
+  return `chk_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Idempotency key stabil untuk bentuk keranjang; tanpa baris = key acak baru. */
+export function checkoutKey(lines: CartLine[]): string {
+  if (!Array.isArray(lines) || lines.length === 0) return newCheckoutKey();
   const signature = [...lines]
     .sort((a, b) => a.sku.localeCompare(b.sku))
     .map((l) => `${l.sku}x${l.qty}`)
